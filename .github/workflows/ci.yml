@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff
+        run: pip install ruff
+      - name: Check style
+        run: ruff check .
+
+  test:
+    name: Smoke test — Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Verify syntax
+        run: python -m py_compile server.py
+
+      - name: Initialize + list tools
+        run: |
+          printf '%s\n%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+          | python server.py | python -c "
+          import sys, json
+          lines = sys.stdin.read().strip().splitlines()
+          for line in lines:
+              msg = json.loads(line)
+              assert 'error' not in msg, f'Unexpected error: {msg}'
+          tools_resp = json.loads(lines[-1])
+          tools = tools_resp['result']['tools']
+          assert len(tools) == 6, f'Expected 6 tools, got {len(tools)}'
+          print(f'OK — {len(tools)} tools registered')
+          "
+
+      - name: Import + search round-trip
+        run: |
+          printf '%s\n%s\n%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"import_meeting","arguments":{"title":"CI Test","date":"2026-01-01","summary_text":"action item: deploy"}}}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_meetings","arguments":{"query":"deploy"}}}' \
+          | python server.py | python -c "
+          import sys, json
+          lines = sys.stdin.read().strip().splitlines()
+          search_resp = json.loads(lines[-1])
+          text = search_resp['result']['content'][0]['text']
+          assert 'deploy' in text, f'Search failed: {text}'
+          print('OK — import + search working')
+          "
